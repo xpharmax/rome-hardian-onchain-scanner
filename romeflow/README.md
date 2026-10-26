@@ -1,36 +1,37 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# RomeFlow
 
-## Getting Started
+RomeFlow is a read-only analytics dashboard for the Rome Hadrian testnet. It includes a block explorer, transaction inspector, and Wallet Intelligence grader.
 
-First, run the development server:
+## Wallet Intelligence
+
+Paste any EVM address to calculate an observed activity score from real Hadrian RPC responses. The score explains five signals:
+
+- transaction activity — 25 points
+- active days and consistency — 25 points
+- contract diversity — 20 points
+- interaction complexity — 20 points
+- recent activity — 10 points
+
+A repetition penalty of up to 10 points applies when one contract and method account for at least 80% of 10 or more observed actions.
+
+## Coverage limitation
+
+Hadrian's public RPC exposes standard block, transaction, receipt, code, and log reads, but it does not expose an indexed method for retrieving every historical transaction for one address. The grader therefore scans the latest 750 block numbers and reports the exact range and number of blocks the RPC returned.
+
+The displayed result is deliberately called an observed score. It is not a lifetime wallet score, airdrop prediction, identity check, or financial advice. A future lifetime version should use a durable indexer that continuously stores normalized Hadrian blocks and transactions.
+
+## Run locally
 
 ```bash
+npm install
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Open `http://localhost:3000`.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Verify
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
-
-## Learn More
-
-To learn more about Next.js, take a look at the following resources:
-
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+```bash
+npm run lint
+npm run build
+```

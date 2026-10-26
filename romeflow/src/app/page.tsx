@@ -2,6 +2,8 @@
 "use client";
 
 import { useEffect, useState, type FormEvent } from "react";
+import Link from "next/link";
+import WalletGrader from "./wallet-grader";
 
 type NetworkData = {
   connected: boolean;
@@ -163,6 +165,8 @@ export default function Home() {
   }
 
   useEffect(() => {
+    // These calls synchronize the dashboard with the external Hadrian network on mount.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     void checkNetwork();
     void loadRecentBlock();
   }, []);
@@ -258,9 +262,9 @@ export default function Home() {
     <main className="min-h-screen bg-[#080811] px-4 py-8 text-white sm:px-8">
       <div className="mx-auto max-w-6xl">
         <header className="flex flex-wrap items-center justify-between gap-4 border-b border-white/10 pb-6">
-          <a href="/" className="text-2xl font-bold tracking-tight">
+          <Link href="/" className="text-2xl font-bold tracking-tight">
             <span className="text-violet-400">Rome</span>Flow
-          </a>
+          </Link>
 
           <div className="flex items-center gap-2 rounded-full border border-white/10 bg-white/5 px-4 py-2 text-sm">
             <span
@@ -280,7 +284,9 @@ export default function Home() {
           </div>
         </header>
 
-        <section className="py-14 sm:py-20">
+        <WalletGrader />
+
+        <section className="border-t border-white/10 py-14 sm:py-20">
           <p className="mb-4 text-sm font-semibold uppercase tracking-[0.25em] text-violet-300">
             Rome Protocol · Hadrian Testnet
           </p>

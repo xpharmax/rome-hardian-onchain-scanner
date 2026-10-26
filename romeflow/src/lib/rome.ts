@@ -1,4 +1,15 @@
-const HADRIAN_RPC = "https://hadrian.testnet.romeprotocol.xyz/";
+import { getChain } from "@rome-protocol/registry";
+
+const hadrian = getChain(200010);
+
+if (!hadrian) {
+  throw new Error("Hadrian is missing from the Rome registry.");
+}
+
+export const HADRIAN_RPC = hadrian.rpcUrl;
+export const HADRIAN_EXPLORER = hadrian.explorerUrl;
+export const HADRIAN_CHAIN_ID = hadrian.chainId;
+export const HADRIAN_NAME = hadrian.name;
 
 export async function checkHadrianNetwork() {
   const response = await fetch(HADRIAN_RPC, {
@@ -23,13 +34,13 @@ export async function checkHadrianNetwork() {
     throw new Error(data.error.message || "Hadrian RPC request failed");
   }
 
-  if (data.result !== "0x30d4a") {
+  if (Number(data.result) !== HADRIAN_CHAIN_ID) {
       throw new Error("Unexpected chain ID: " + data.result);
   }
 
   return {
     connected: true,
-    name: "Rome Hadrian",
+    name: HADRIAN_NAME,
     chainId: Number(data.result),
     rpcUrl: HADRIAN_RPC,
   };

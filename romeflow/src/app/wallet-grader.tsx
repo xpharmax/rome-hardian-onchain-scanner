@@ -1,0 +1,107 @@
+"use client";
+
+import { useState, type FormEvent } from "react";
+
+type WalletResult = {
+  address: string;
+  network: { name: string; chainId: number; explorerUrl: string };
+  coverage: { fromBlock: number; toBlock: number; requestedBlocks: number; returnedBlocks: number; isCompleteHistory: boolean; disclosure: string };
+  metrics: { transactions: number; successfulTransactions: number; incoming: number; outgoing: number; activeDays: number; uniqueContracts: number; firstActivity: number | null; latestActivity: number | null };
+  score: { total: number; grade: string; farmingPenalty: number; breakdown: { key: string; label: string; score: number; max: number; explanation: string }[] };
+  timeline: { date: string; count: number }[];
+  interactions: { contract: string; count: number }[];
+  transactions: { hash: string; to: string | null; direction: "in" | "out" | "self"; timestamp: number; blockNumber: number; status: "success" | "failed" | "unknown"; logCount: number; methodId: string }[];
+};
+
+function short(value: string | null, start = 8, end = 6) {
+  if (!value) return "Contract creation";
+  return `${value.slice(0, start)}…${value.slice(-end)}`;
+}
+
+function date(value: number | null) {
+  if (!value) return "Not observed";
+  return new Date(value * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+}
+
+function Metric({ label, value, note }: { label: string; value: string | number; note: string }) {
+  return <div className="metric-card"><p className="eyebrow">{label}</p><p className="mt-3 text-3xl font-semibold tracking-[-0.04em] text-white">{value}</p><p className="mt-2 text-xs leading-5 text-gray-500">{note}</p></div>;
+}
+
+function Gauge({ score, grade }: { score: number; grade: string }) {
+  const degrees = Math.round((score / 100) * 180);
+  return (
+    <div className="relative mx-auto h-[152px] w-[280px] max-w-full overflow-hidden" aria-label={`Score ${score} out of 100, grade ${grade}`}>
+      <div className="absolute left-1/2 top-5 h-[240px] w-[240px] -translate-x-1/2 rounded-full" style={{ background: `conic-gradient(from 270deg, #9f7aea 0deg ${degrees}deg, rgba(255,255,255,.07) ${degrees}deg 180deg, transparent 180deg 360deg)` }} />
+      <div className="absolute left-1/2 top-[38px] h-[204px] w-[204px] -translate-x-1/2 rounded-full bg-[#0e0d19]" />
+      <div className="absolute inset-x-0 top-[70px] text-center"><p className="text-6xl font-semibold tracking-[-0.07em] text-white">{score}</p><p className="mt-1 text-xs uppercase tracking-[0.22em] text-gray-500">out of 100</p></div>
+    </div>
+  );
+}
+
+export default function WalletGrader() {
+  const [address, setAddress] = useState("");
+  const [result, setResult] = useState<WalletResult | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+
+  async function analyze(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const clean = address.trim();
+    setError("");
+    if (!/^0x[a-fA-F0-9]{40}$/.test(clean)) {
+      setError("Paste a valid EVM address: 0x followed by 40 hexadecimal characters.");
+      return;
+    }
+    setLoading(true);
+    setResult(null);
+    try {
+      const response = await fetch(`/api/hadrian/wallet?address=${encodeURIComponent(clean)}`, { cache: "no-store" });
+      const data = (await response.json()) as WalletResult & { error?: string };
+      if (!response.ok) throw new Error(data.error || "The wallet could not be analyzed.");
+      setResult(data);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Hadrian could not be reached. Try again.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  const maxTimeline = Math.max(1, ...(result?.timeline.map((item) => item.count) ?? [1]));
+
+  return (
+    <section id="wallet-grader" className="py-10 sm:py-14">
+      <div className="mb-7 flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
+        <div><div className="mb-4 flex flex-wrap items-center gap-2"><span className="pill pill-violet">Wallet intelligence</span><span className="pill">Hadrian · Chain 200010</span></div><h1 className="max-w-3xl text-4xl font-semibold leading-[1.05] tracking-[-0.04em] sm:text-6xl">See how your wallet is <span className="text-violet-300">showing up onchain.</span></h1><p className="mt-5 max-w-2xl text-base leading-7 text-gray-400">A transparent activity grade built from verifiable Hadrian data—not promises, guesses, or airdrop predictions.</p></div>
+        <div className="flex items-center gap-3 text-xs text-gray-400"><span className="live-dot" /> Read-only analysis</div>
+      </div>
+
+      <div className="panel overflow-hidden">
+        <div className="grid lg:grid-cols-[1.2fr_.8fr]">
+          <div className="p-6 sm:p-9">
+            <p className="eyebrow">Analyze any EVM wallet</p>
+            <form onSubmit={analyze} className="mt-4"><div className="flex flex-col gap-3 rounded-2xl border border-white/10 bg-black/30 p-2 sm:flex-row"><input value={address} onChange={(event) => setAddress(event.target.value)} aria-label="Hadrian wallet address" placeholder="Paste a 0x wallet address" spellCheck={false} autoComplete="off" className="min-w-0 flex-1 bg-transparent px-4 py-3 font-mono text-sm text-white outline-none placeholder:font-sans placeholder:text-gray-600" /><button className="primary-button" type="submit" disabled={loading}>{loading ? "Reading 750 blocks…" : "Grade wallet →"}</button></div>{error && <p role="alert" className="mt-4 rounded-xl border border-rose-400/20 bg-rose-400/10 p-4 text-sm text-rose-200">{error}</p>}</form>
+            <div className="mt-5 grid gap-3 sm:grid-cols-3"><div className="mini-proof"><span>01</span><p>Reads Hadrian directly</p></div><div className="mini-proof"><span>02</span><p>Scores visible signals</p></div><div className="mini-proof"><span>03</span><p>Shows exact coverage</p></div></div>
+          </div>
+          <div className="border-t border-white/10 bg-white/[0.025] p-6 sm:p-9 lg:border-l lg:border-t-0">
+            <div className="flex items-center justify-between gap-3"><p className="eyebrow">Observed activity score</p><span className="pill">{result ? `Grade ${result.score.grade}` : "Awaiting wallet"}</span></div>
+            {loading ? <div className="mt-8 space-y-4" aria-live="polite"><div className="skeleton h-24 w-40" /><div className="skeleton h-2 w-full" /><div className="skeleton h-12 w-full" /></div> : result ? <><Gauge score={result.score.total} grade={result.score.grade} /><p className="mt-2 text-center text-sm text-gray-400">Grade <strong className="text-violet-200">{result.score.grade}</strong> within verified coverage</p></> : <><div className="mt-8 flex items-end gap-4"><span className="text-7xl font-semibold tracking-[-0.06em] text-white/15">—</span><span className="pb-2 text-sm text-gray-600">/ 100</span></div><div className="mt-5 h-2 rounded-full bg-white/[0.06]" /><p className="mt-5 text-sm leading-6 text-gray-500">Paste a wallet to calculate its volume, consistency, diversity, complexity, and recency.</p></>}
+          </div>
+        </div>
+      </div>
+
+      {result && <div className="mt-5 space-y-5" aria-live="polite">
+        <div className="coverage-note"><div><p className="eyebrow text-amber-200">Verified rolling window · partial coverage</p><p className="mt-2 text-sm leading-6 text-amber-50/70">{result.coverage.disclosure}</p></div><div className="shrink-0 text-left sm:text-right"><p className="font-mono text-sm text-amber-100">#{result.coverage.fromBlock.toLocaleString()} → #{result.coverage.toBlock.toLocaleString()}</p><p className="mt-1 text-xs text-amber-100/50">{result.coverage.returnedBlocks.toLocaleString()} blocks returned</p></div></div>
+        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4"><Metric label="Observed transactions" value={result.metrics.transactions} note={`${result.metrics.incoming} in · ${result.metrics.outgoing} out`} /><Metric label="Active days" value={result.metrics.activeDays} note={`First: ${date(result.metrics.firstActivity)}`} /><Metric label="Unique contracts" value={result.metrics.uniqueContracts} note="Verified bytecode at latest block" /><Metric label="Latest activity" value={result.metrics.latestActivity ? new Date(result.metrics.latestActivity * 1000).toLocaleDateString() : "None"} note={date(result.metrics.latestActivity)} /></div>
+        <div className="grid gap-5 xl:grid-cols-[1.05fr_.95fr]">
+          <div className="panel p-6 sm:p-8"><div className="flex items-start justify-between gap-4"><div><p className="eyebrow">Score breakdown</p><h2 className="mt-2 text-2xl font-semibold tracking-tight">Every point, explained.</h2></div>{result.score.farmingPenalty > 0 && <span className="pill border-rose-400/20 text-rose-200">−{result.score.farmingPenalty} repetition</span>}</div><div className="mt-7 space-y-6">{result.score.breakdown.map((item) => <div key={item.key}><div className="flex items-center justify-between gap-4"><p className="text-sm font-medium text-gray-200">{item.label}</p><p className="font-mono text-xs text-gray-400">{item.score} / {item.max}</p></div><div className="mt-2 h-1.5 overflow-hidden rounded-full bg-white/[0.06]"><div className="h-full rounded-full bg-gradient-to-r from-violet-600 to-violet-300" style={{ width: `${(item.score / item.max) * 100}%` }} /></div><p className="mt-2 text-xs leading-5 text-gray-500">{item.explanation}</p></div>)}</div></div>
+          <div className="panel p-6 sm:p-8"><p className="eyebrow">Activity timeline</p><h2 className="mt-2 text-2xl font-semibold tracking-tight">Observed cadence.</h2>{result.timeline.length ? <div className="mt-8 flex h-44 items-end gap-2 border-b border-white/10 pb-3">{result.timeline.map((item) => <div key={item.date} className="group relative flex min-w-2 flex-1 items-end" title={`${item.date}: ${item.count} transactions`}><div className="w-full rounded-t-sm bg-violet-400/70 transition group-hover:bg-violet-300" style={{ height: `${Math.max(10, (item.count / maxTimeline) * 100)}%` }} /></div>)}</div> : <div className="empty-state mt-7"><p className="text-sm text-gray-300">No wallet transactions were observed.</p><p className="mt-2 text-xs leading-5 text-gray-500">That means this rolling window is empty—not that the wallet has never used Hadrian.</p></div>}<div className="mt-4 flex justify-between text-[10px] uppercase tracking-wider text-gray-600"><span>{result.timeline[0]?.date ?? "Window start"}</span><span>{result.timeline.at(-1)?.date ?? "Window end"}</span></div></div>
+        </div>
+        <div className="grid gap-5 xl:grid-cols-2">
+          <div className="panel p-6 sm:p-8"><p className="eyebrow">Contract interactions</p><h2 className="mt-2 text-2xl font-semibold tracking-tight">Where this wallet showed up.</h2>{result.interactions.length ? <div className="mt-6 divide-y divide-white/[0.07]">{result.interactions.map((item, index) => <a key={item.contract} href={`${result.network.explorerUrl}address/${item.contract}`} target="_blank" rel="noreferrer" className="flex items-center justify-between gap-4 py-4 transition hover:text-violet-200"><div className="flex items-center gap-3"><span className="rank">{String(index + 1).padStart(2, "0")}</span><span className="font-mono text-sm">{short(item.contract, 10, 8)}</span></div><span className="text-xs text-gray-500">{item.count} call{item.count === 1 ? "" : "s"} ↗</span></a>)}</div> : <div className="empty-state mt-6"><p className="text-sm text-gray-300">No verified contract calls in this window.</p></div>}</div>
+          <div className="panel p-6 sm:p-8"><p className="eyebrow">Recent observed transactions</p><h2 className="mt-2 text-2xl font-semibold tracking-tight">Receipts, not estimates.</h2>{result.transactions.length ? <div className="mt-6 divide-y divide-white/[0.07]">{result.transactions.slice(0, 6).map((tx) => <a key={tx.hash} href={`${result.network.explorerUrl}tx/${tx.hash}`} target="_blank" rel="noreferrer" className="flex items-center justify-between gap-3 py-4 transition hover:text-violet-200"><div className="min-w-0"><p className="truncate font-mono text-sm">{short(tx.hash, 10, 8)}</p><p className="mt-1 text-xs text-gray-600">Block #{tx.blockNumber.toLocaleString()} · {tx.methodId}</p></div><div className="text-right"><span className={`status ${tx.status}`}>{tx.status}</span><p className="mt-2 text-xs text-gray-500">{tx.direction} ↗</p></div></a>)}</div> : <div className="empty-state mt-6"><p className="text-sm text-gray-300">Nothing to list in the verified window.</p></div>}</div>
+        </div>
+        <details className="panel group p-6 sm:p-8"><summary className="flex cursor-pointer list-none items-center justify-between gap-4"><div><p className="eyebrow">Methodology</p><h2 className="mt-2 text-xl font-semibold">How the grade is calculated</h2></div><span className="text-violet-300 transition group-open:rotate-45">＋</span></summary><div className="mt-6 grid gap-4 text-sm leading-6 text-gray-400 md:grid-cols-2 lg:grid-cols-3"><p><strong className="text-gray-200">Activity · 25 pts</strong><br />Rewards successful observed transactions without letting raw volume dominate.</p><p><strong className="text-gray-200">Consistency · 25 pts</strong><br />Rewards distinct active days and sustained participation.</p><p><strong className="text-gray-200">Diversity · 20 pts</strong><br />Counts unique addresses with deployed bytecode.</p><p><strong className="text-gray-200">Complexity · 20 pts</strong><br />Uses method selectors and emitted logs as transparent signals.</p><p><strong className="text-gray-200">Recency · 10 pts</strong><br />Scores the latest successful observed activity.</p><p><strong className="text-gray-200">Repetition · up to −10</strong><br />Reduces rewards when one target and method dominate 80%+ of 10+ actions.</p></div><p className="mt-6 rounded-xl border border-white/10 bg-black/20 p-4 text-xs leading-5 text-gray-500">This is an activity-quality signal for the displayed block window. It is not financial advice, identity verification, Sybil detection, or an airdrop eligibility prediction.</p></details>
+      </div>}
+    </section>
+  );
+}
