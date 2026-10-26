@@ -72,6 +72,48 @@ type RecentBlockData = {
 };
 
 const explorerUrl = "https://via-hadrian.testnet.romeprotocol.xyz/";
+const rpcUrl = "https://hadrian.testnet.romeprotocol.xyz/";
+const transferTopic = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
+
+async function browserRpc<T>(method: string, params: unknown[]): Promise<T> {
+  const response = await fetch(rpcUrl, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", method, params, id: 1 }) });
+  if (!response.ok) throw new Error(`Hadrian returned HTTP ${response.status}`);
+  const data = await response.json();
+  if (data.error) throw new Error(data.error.message || "Hadrian RPC error");
+  return data.result as T;
+}
+
+function hexNumber(value?: string | null) {
+  if (!value || !/^0x[0-9a-f]+$/i.test(value)) return null;
+  const parsed = Number.parseInt(value, 16);
+  return Number.isSafeInteger(parsed) ? parsed : null;
+}
+
+type RpcTx = { hash: string; from: string; to: string | null; value: string; gas?: string; gasPrice?: string; blockNumber?: string | null; transactionIndex?: string | null };
+type RpcLog = { address: string; topics: string[]; data: string; logIndex?: string; removed?: boolean };
+
+async function loadBlockDirect(blockNumber?: string): Promise<RecentBlockData> {
+  const tag = blockNumber === undefined ? "latest" : `0x${Number(blockNumber).toString(16)}`;
+  const block = await browserRpc<{ number: string; hash: string; parentHash: string; timestamp: string; transactions: RpcTx[] } | null>("eth_getBlockByNumber", [tag, true]);
+  if (!block) throw new Error("Block not found on Hadrian.");
+  const transactions = (block.transactions ?? []).map((tx) => ({ hash: tx.hash, from: tx.from, to: tx.to, valueWei: hexNumber(tx.value), gasLimit: hexNumber(tx.gas), gasPriceWei: hexNumber(tx.gasPrice), transactionIndex: hexNumber(tx.transactionIndex) }));
+  return { connected: true, blockNumber: hexNumber(block.number), blockHash: block.hash, parentHash: block.parentHash, timestamp: hexNumber(block.timestamp), transactionCount: transactions.length, transactions };
+}
+
+function decodeTransfer(log: RpcLog) {
+  if (log.topics?.[0]?.toLowerCase() !== transferTopic || log.topics.length !== 3 || !/^0x[0-9a-f]+$/i.test(log.data)) return null;
+  const fromTopic = log.topics[1]; const toTopic = log.topics[2];
+  if (!/^0x[0-9a-f]{64}$/i.test(fromTopic) || !/^0x[0-9a-f]{64}$/i.test(toTopic)) return null;
+  return { name: "Transfer event (possible ERC-20)", kind: "transfer", contractAddress: log.address, from: `0x${fromTopic.slice(-40)}`, to: `0x${toTopic.slice(-40)}`, valueRaw: BigInt(log.data).toString(), note: "Raw amount only. Token decimals and contract type have not been verified; ERC-721 can share this event signature." };
+}
+
+async function inspectTransactionDirect(hash: string): Promise<TransactionData> {
+  const tx = await browserRpc<RpcTx | null>("eth_getTransactionByHash", [hash]);
+  if (!tx) return { found: false, hash, message: "Transaction not found on Hadrian." };
+  const receipt = await browserRpc<{ status?: string; gasUsed?: string; contractAddress?: string | null; logs?: RpcLog[] } | null>("eth_getTransactionReceipt", [hash]);
+  const logs = (receipt?.logs ?? []).map((log) => ({ address: log.address, topics: log.topics, data: log.data, removed: log.removed, logIndex: hexNumber(log.logIndex), index: hexNumber(log.logIndex), decoded: decodeTransfer(log) }));
+  return { found: true, hash: tx.hash, from: tx.from, to: tx.to, value: tx.value, valueWei: hexNumber(tx.value), blockNumber: hexNumber(tx.blockNumber), transactionIndex: hexNumber(tx.transactionIndex), gasLimit: hexNumber(tx.gas), gasPriceWei: hexNumber(tx.gasPrice), status: receipt?.status === "0x1" ? "success" : receipt?.status === "0x0" ? "failed" : "pending or unavailable", gasUsed: hexNumber(receipt?.gasUsed), contractAddress: receipt?.contractAddress ?? null, logCount: logs.length, logs };
+}
 
 function shortAddress(value?: string | null) {
   if (!value) return "Contract creation";
@@ -123,12 +165,15 @@ export default function Home() {
     try {
       const response = await fetch("/api/hadrian", { cache: "no-store" });
       const data: NetworkData = await response.json();
+      if (!response.ok || !data.connected) throw new Error(data.error || "Hadrian is unavailable through the server.");
       setNetwork(data);
     } catch {
-      setNetwork({
-        connected: false,
-        error: "Could not reach the network status endpoint.",
-      });
+      try {
+        const chainId = hexNumber(await browserRpc<string>("eth_chainId", []));
+        setNetwork({ connected: chainId === 200010, name: "Rome Hadrian", chainId: chainId ?? undefined });
+      } catch {
+        setNetwork({ connected: false, error: "Could not reach Hadrian." });
+      }
     } finally {
       setNetworkLoading(false);
     }
@@ -156,9 +201,13 @@ export default function Home() {
       setRecent(data);
       setBlockInput(String(data.blockNumber ?? ""));
     } catch (err) {
-      setBlockError(
-        err instanceof Error ? err.message : "Could not load block data."
-      );
+      try {
+        const data = await loadBlockDirect(blockNumber);
+        setRecent(data);
+        setBlockInput(String(data.blockNumber ?? ""));
+      } catch (directError) {
+        setBlockError(directError instanceof Error ? directError.message : err instanceof Error ? err.message : "Could not load block data.");
+      }
     } finally {
       setRecentLoading(false);
     }
@@ -210,8 +259,7 @@ export default function Home() {
       const data: TransactionData = await response.json();
 
       if (!response.ok) {
-        setError(data.error || data.message || "Could not inspect transaction.");
-        return;
+        throw new Error(data.error || data.message || "Could not inspect transaction.");
       }
 
       setTransaction(data);
@@ -220,7 +268,13 @@ export default function Home() {
         setError(data.message || "Transaction not found on Hadrian.");
       }
     } catch {
-      setError("Unable to contact the Hadrian transaction API. Try again.");
+      try {
+        const data = await inspectTransactionDirect(cleanHash);
+        setTransaction(data);
+        if (!data.found) setError(data.message || "Transaction not found on Hadrian.");
+      } catch (directError) {
+        setError(directError instanceof Error ? directError.message : "Unable to contact Hadrian. Try again.");
+      }
     } finally {
       setLoading(false);
     }

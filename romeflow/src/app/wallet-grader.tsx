@@ -13,6 +13,75 @@ type WalletResult = {
   transactions: { hash: string; to: string | null; direction: "in" | "out" | "self"; timestamp: number; blockNumber: number; status: "success" | "failed" | "unknown"; logCount: number; methodId: string }[];
 };
 
+const RPC_URL = "https://hadrian.testnet.romeprotocol.xyz/";
+const EXPLORER_URL = "https://via-hadrian.testnet.romeprotocol.xyz/";
+const SCAN_BLOCKS = 3000;
+
+type BrowserTx = { hash: string; from: string; to: string | null; input?: string };
+type BrowserBlock = { number: string; timestamp: string; transactions: BrowserTx[] };
+type BrowserReceipt = { status?: string; logs?: unknown[] };
+
+function hexNumber(value?: string | null) {
+  return value && /^0x[0-9a-f]+$/i.test(value) ? Number.parseInt(value, 16) : 0;
+}
+
+async function browserRpc<T>(method: string, params: unknown[]): Promise<T> {
+  const response = await fetch(RPC_URL, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", method, params, id: 1 }) });
+  if (!response.ok) throw new Error(`Hadrian returned HTTP ${response.status}`);
+  const data = await response.json();
+  if (data.error) throw new Error(data.error.message || "Hadrian RPC error");
+  return data.result as T;
+}
+
+async function browserBatch<T>(calls: { method: string; params: unknown[] }[]): Promise<(T | null)[]> {
+  const response = await fetch(RPC_URL, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(calls.map((call, id) => ({ jsonrpc: "2.0", ...call, id }))) });
+  if (!response.ok) throw new Error(`Hadrian returned HTTP ${response.status}`);
+  const replies = await response.json() as { id: number; result?: T }[];
+  const map = new Map(replies.map((reply) => [reply.id, reply.result ?? null]));
+  return calls.map((_, id) => map.get(id) ?? null);
+}
+
+async function analyzeInBrowser(address: string): Promise<WalletResult> {
+  const latest = hexNumber(await browserRpc<string>("eth_blockNumber", []));
+  const fromBlock = Math.max(0, latest - SCAN_BLOCKS + 1);
+  const ranges = Array.from({ length: Math.ceil((latest - fromBlock + 1) / 50) }, (_, index) => fromBlock + index * 50);
+  const blockBatches: (BrowserBlock | null)[][] = [];
+  for (let offset = 0; offset < ranges.length; offset += 10) {
+    const wave = ranges.slice(offset, offset + 10);
+    blockBatches.push(...await Promise.all(wave.map((start) => {
+      const end = Math.min(latest, start + 49);
+      return browserBatch<BrowserBlock>(Array.from({ length: end - start + 1 }, (_, index) => ({ method: "eth_getBlockByNumber", params: [`0x${(start + index).toString(16)}`, true] })));
+    })));
+  }
+  const blocks = blockBatches.flat().filter((block): block is BrowserBlock => Boolean(block));
+  const wallet = address.toLowerCase();
+  const observed = blocks.flatMap((block) => (block.transactions ?? []).filter((tx) => tx.from?.toLowerCase() === wallet || tx.to?.toLowerCase() === wallet).map((tx) => ({ tx, timestamp: hexNumber(block.timestamp), blockNumber: hexNumber(block.number) })));
+  const receipts = observed.length ? await browserBatch<BrowserReceipt>(observed.map(({ tx }) => ({ method: "eth_getTransactionReceipt", params: [tx.hash] }))) : [];
+  const counterparties = [...new Set(observed.map(({ tx }) => tx.to?.toLowerCase()).filter((value): value is string => Boolean(value)))];
+  const codes = counterparties.length ? await browserBatch<string>(counterparties.map((account) => ({ method: "eth_getCode", params: [account, "latest"] }))) : [];
+  const contractMap = new Map(counterparties.map((account, index) => [account, Boolean(codes[index] && codes[index] !== "0x")]));
+  const transactions = observed.map(({ tx, timestamp, blockNumber }, index) => {
+    const from = tx.from.toLowerCase(); const to = tx.to?.toLowerCase() ?? null; const receipt = receipts[index]; const input = tx.input ?? "0x";
+    return { hash: tx.hash, to, direction: (from === wallet && to === wallet ? "self" : from === wallet ? "out" : "in") as "in" | "out" | "self", timestamp, blockNumber, status: (receipt?.status === "0x1" ? "success" : receipt?.status === "0x0" ? "failed" : "unknown") as "success" | "failed" | "unknown", logCount: receipt?.logs?.length ?? 0, methodId: input.length >= 10 ? input.slice(0, 10) : "Transfer", isContract: to ? contractMap.get(to) ?? false : true };
+  });
+  const successful = transactions.filter((tx) => tx.status !== "failed");
+  const activeDays = new Set(successful.map((tx) => new Date(tx.timestamp * 1000).toISOString().slice(0, 10)));
+  const contracts = new Set(successful.filter((tx) => tx.direction === "out" && tx.isContract).map((tx) => tx.to as string));
+  const selectors = new Set(successful.map((tx) => tx.methodId).filter((value) => value !== "Transfer"));
+  const latestActivity = successful.reduce((max, tx) => Math.max(max, tx.timestamp), 0) || null;
+  const firstActivityValue = successful.reduce((min, tx) => Math.min(min, tx.timestamp), Number.POSITIVE_INFINITY);
+  const firstActivity = Number.isFinite(firstActivityValue) ? firstActivityValue : null;
+  const spanDays = latestActivity && firstActivity ? Math.max(1, (latestActivity - firstActivity) / 86400) : 0;
+  const recencyDays = latestActivity ? Math.max(0, (Date.now() / 1000 - latestActivity) / 86400) : null;
+  const parts = [Math.min(25, successful.length * 2.5), Math.min(25, activeDays.size * 4 + Math.min(5, spanDays / 3)), Math.min(20, contracts.size * 4), Math.min(20, selectors.size * 3 + Math.min(8, successful.reduce((sum, tx) => sum + tx.logCount, 0))), recencyDays === null ? 0 : recencyDays <= 1 ? 10 : recencyDays <= 7 ? 7 : recencyDays <= 30 ? 4 : 1];
+  const patterns = new Map<string, number>(); successful.forEach((tx) => { const key = `${tx.to}:${tx.methodId}`; patterns.set(key, (patterns.get(key) ?? 0) + 1); });
+  const dominant = Math.max(0, ...patterns.values()); const ratio = successful.length ? dominant / successful.length : 0; const farmingPenalty = successful.length >= 10 && ratio >= .8 ? Math.min(10, Math.round(ratio * 10)) : 0;
+  const total = Math.max(0, Math.min(100, Math.round(parts.reduce((sum, value) => sum + value, 0) - farmingPenalty))); const grade = total >= 85 ? "A" : total >= 70 ? "B" : total >= 55 ? "C" : total >= 40 ? "D" : total >= 25 ? "E" : "F";
+  const timelineMap = new Map<string, number>(); transactions.forEach((tx) => { const day = new Date(tx.timestamp * 1000).toISOString().slice(0, 10); timelineMap.set(day, (timelineMap.get(day) ?? 0) + 1); });
+  const labels = [["volume", "Transaction activity", 25, "Successful transactions observed in the verified window."], ["consistency", "Active days & consistency", 25, "Distinct active days and the time between first and latest activity."], ["diversity", "Contract diversity", 20, "Unique verified contract addresses called by the wallet."], ["complexity", "Interaction complexity", 20, "Distinct method selectors and emitted event logs."], ["recency", "Recent activity", 10, "How recently an observed successful transaction occurred."]] as const;
+  return { address: wallet, network: { name: "Rome Hadrian", chainId: 200010, explorerUrl: EXPLORER_URL }, coverage: { fromBlock, toBlock: latest, requestedBlocks: SCAN_BLOCKS, returnedBlocks: blocks.length, isCompleteHistory: false, disclosure: "Hadrian's public RPC does not expose an indexed account-history method. This score covers only the exact rolling block window shown here; it is not a lifetime wallet score." }, metrics: { transactions: transactions.length, successfulTransactions: successful.length, incoming: transactions.filter((tx) => tx.direction === "in").length, outgoing: transactions.filter((tx) => tx.direction === "out").length, activeDays: activeDays.size, uniqueContracts: contracts.size, firstActivity, latestActivity }, score: { total, grade, farmingPenalty, breakdown: labels.map((item, index) => ({ key: item[0], label: item[1], score: Math.round(parts[index]), max: item[2], explanation: item[3] })) }, timeline: [...timelineMap.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([date, count]) => ({ date, count })), interactions: [...contracts].map((contract) => ({ contract, count: transactions.filter((tx) => tx.to === contract).length })).sort((a, b) => b.count - a.count).slice(0, 6), transactions: transactions.sort((a, b) => b.blockNumber - a.blockNumber).slice(0, 12) };
+}
+
 function short(value: string | null, start = 8, end = 6) {
   if (!value) return "Contract creation";
   return `${value.slice(0, start)}…${value.slice(-end)}`;
@@ -55,12 +124,16 @@ export default function WalletGrader() {
     setLoading(true);
     setResult(null);
     try {
-      const response = await fetch(`/api/hadrian/wallet?address=${encodeURIComponent(clean)}`, { cache: "no-store" });
-      const data = (await response.json()) as WalletResult & { error?: string };
-      if (!response.ok) throw new Error(data.error || "The wallet could not be analyzed.");
-      setResult(data);
+      setResult(await analyzeInBrowser(clean));
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Hadrian could not be reached. Try again.");
+      try {
+        const response = await fetch(`/api/hadrian/wallet?address=${encodeURIComponent(clean)}`, { cache: "no-store" });
+        const data = (await response.json()) as WalletResult & { error?: string };
+        if (!response.ok) throw new Error(data.error || "The wallet could not be analyzed.");
+        setResult(data);
+      } catch (serverReason) {
+        setError(reason instanceof Error ? reason.message : serverReason instanceof Error ? serverReason.message : "Hadrian could not be reached. Try again.");
+      }
     } finally {
       setLoading(false);
     }
@@ -79,7 +152,7 @@ export default function WalletGrader() {
         <div className="grid lg:grid-cols-[1.2fr_.8fr]">
           <div className="p-6 sm:p-9">
             <p className="eyebrow">Analyze any EVM wallet</p>
-            <form onSubmit={analyze} className="mt-4"><div className="flex flex-col gap-3 rounded-2xl border border-white/10 bg-black/30 p-2 sm:flex-row"><input value={address} onChange={(event) => setAddress(event.target.value)} aria-label="Hadrian wallet address" placeholder="Paste a 0x wallet address" spellCheck={false} autoComplete="off" className="min-w-0 flex-1 bg-transparent px-4 py-3 font-mono text-sm text-white outline-none placeholder:font-sans placeholder:text-gray-600" /><button className="primary-button" type="submit" disabled={loading}>{loading ? "Reading 750 blocks…" : "Grade wallet →"}</button></div>{error && <p role="alert" className="mt-4 rounded-xl border border-rose-400/20 bg-rose-400/10 p-4 text-sm text-rose-200">{error}</p>}</form>
+            <form onSubmit={analyze} className="mt-4"><div className="flex flex-col gap-3 rounded-2xl border border-white/10 bg-black/30 p-2 sm:flex-row"><input value={address} onChange={(event) => setAddress(event.target.value)} aria-label="Hadrian wallet address" placeholder="Paste a 0x wallet address" spellCheck={false} autoComplete="off" className="min-w-0 flex-1 bg-transparent px-4 py-3 font-mono text-sm text-white outline-none placeholder:font-sans placeholder:text-gray-600" /><button className="primary-button" type="submit" disabled={loading}>{loading ? "Reading 3,000 blocks…" : "Grade wallet →"}</button></div>{error && <p role="alert" className="mt-4 rounded-xl border border-rose-400/20 bg-rose-400/10 p-4 text-sm text-rose-200">{error}</p>}</form>
             <div className="mt-5 grid gap-3 sm:grid-cols-3"><div className="mini-proof"><span>01</span><p>Reads Hadrian directly</p></div><div className="mini-proof"><span>02</span><p>Scores visible signals</p></div><div className="mini-proof"><span>03</span><p>Shows exact coverage</p></div></div>
           </div>
           <div className="border-t border-white/10 bg-white/[0.025] p-6 sm:p-9 lg:border-l lg:border-t-0">
