@@ -252,28 +252,18 @@ export default function Home() {
     setLoading(true);
 
     try {
-      const response = await fetch(
-        `/api/hadrian/transaction?hash=${encodeURIComponent(cleanHash)}`,
-        { cache: "no-store" }
-      );
-      const data: TransactionData = await response.json();
-
-      if (!response.ok) {
-        throw new Error(data.error || data.message || "Could not inspect transaction.");
-      }
-
+      const data = await inspectTransactionDirect(cleanHash);
       setTransaction(data);
-
-      if (data.found === false) {
-        setError(data.message || "Transaction not found on Hadrian.");
-      }
-    } catch {
+      if (!data.found) setError(data.message || "Transaction not found on Hadrian.");
+    } catch (directError) {
       try {
-        const data = await inspectTransactionDirect(cleanHash);
+        const response = await fetch(`/api/hadrian/transaction?hash=${encodeURIComponent(cleanHash)}`, { cache: "no-store" });
+        const data: TransactionData = await response.json();
+        if (!response.ok) throw new Error(data.error || data.message || "Could not inspect transaction.");
         setTransaction(data);
         if (!data.found) setError(data.message || "Transaction not found on Hadrian.");
-      } catch (directError) {
-        setError(directError instanceof Error ? directError.message : "Unable to contact Hadrian. Try again.");
+      } catch (serverError) {
+        setError(directError instanceof Error ? directError.message : serverError instanceof Error ? serverError.message : "Unable to contact Hadrian. Try again.");
       }
     } finally {
       setLoading(false);

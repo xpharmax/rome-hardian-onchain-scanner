@@ -1,11 +1,13 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
+import { scoreWalletSignals } from "@/lib/wallet-score";
 
 type WalletResult = {
   address: string;
   network: { name: string; chainId: number; explorerUrl: string };
   coverage: { fromBlock: number; toBlock: number; requestedBlocks: number; returnedBlocks: number; isCompleteHistory: boolean; disclosure: string };
+  cache?: { status: "hit" | "refreshed" | "ephemeral"; indexedAt: string };
   metrics: { transactions: number; successfulTransactions: number; lifetimeOutgoing: number; incoming: number; outgoing: number; activeDays: number; uniqueContracts: number; firstActivity: number | null; latestActivity: number | null };
   score: { total: number; grade: string; farmingPenalty: number; breakdown: { key: string; label: string; score: number; max: number; explanation: string }[] };
   timeline: { date: string; count: number }[];
@@ -75,10 +77,9 @@ async function analyzeInBrowser(address: string): Promise<WalletResult> {
   const firstActivity = Number.isFinite(firstActivityValue) ? firstActivityValue : null;
   const spanDays = latestActivity && firstActivity ? Math.max(1, (latestActivity - firstActivity) / 86400) : 0;
   const recencyDays = latestActivity ? Math.max(0, (Date.now() / 1000 - latestActivity) / 86400) : null;
-  const parts = [Math.min(25, Math.max(successful.length, lifetimeOutgoing) * 2.5), Math.min(25, activeDays.size * 4 + Math.min(5, spanDays / 3)), Math.min(20, contracts.size * 4), Math.min(20, selectors.size * 3 + Math.min(8, successful.reduce((sum, tx) => sum + tx.logCount, 0))), recencyDays === null ? 0 : recencyDays <= 1 ? 10 : recencyDays <= 7 ? 7 : recencyDays <= 30 ? 4 : 1];
   const patterns = new Map<string, number>(); successful.forEach((tx) => { const key = `${tx.to}:${tx.methodId}`; patterns.set(key, (patterns.get(key) ?? 0) + 1); });
-  const dominant = Math.max(0, ...patterns.values()); const ratio = successful.length ? dominant / successful.length : 0; const farmingPenalty = successful.length >= 10 && ratio >= .8 ? Math.min(10, Math.round(ratio * 10)) : 0;
-  const total = Math.max(0, Math.min(100, Math.round(parts.reduce((sum, value) => sum + value, 0) - farmingPenalty))); const grade = total >= 85 ? "A" : total >= 70 ? "B" : total >= 55 ? "C" : total >= 40 ? "D" : total >= 25 ? "E" : "F";
+  const dominant = Math.max(0, ...patterns.values());
+  const { parts, farmingPenalty, total, grade } = scoreWalletSignals({ lifetimeOutgoing, successfulTransactions: successful.length, activeDays: activeDays.size, spanDays, uniqueContracts: contracts.size, uniqueSelectors: selectors.size, emittedLogs: successful.reduce((sum, tx) => sum + tx.logCount, 0), recencyDays, dominantPatternRatio: successful.length ? dominant / successful.length : 0 });
   const timelineMap = new Map<string, number>(); transactions.forEach((tx) => { const day = new Date(tx.timestamp * 1000).toISOString().slice(0, 10); timelineMap.set(day, (timelineMap.get(day) ?? 0) + 1); });
   const labels = [["volume", "Transaction activity", 25, "Successful transactions observed in the verified window."], ["consistency", "Active days & consistency", 25, "Distinct active days and the time between first and latest activity."], ["diversity", "Contract diversity", 20, "Unique verified contract addresses called by the wallet."], ["complexity", "Interaction complexity", 20, "Distinct method selectors and emitted event logs."], ["recency", "Recent activity", 10, "How recently an observed successful transaction occurred."]] as const;
   return { address: wallet, network: { name: "Rome Hadrian", chainId: 200010, explorerUrl: EXPLORER_URL }, coverage: { fromBlock, toBlock: latest, requestedBlocks: SCAN_BLOCKS, returnedBlocks: blocks.length, isCompleteHistory: false, disclosure: `Hadrian RPC verifies ${lifetimeOutgoing.toLocaleString()} lifetime outgoing transactions via the account nonce. Detailed activity metrics cover only the exact rolling block window shown here because the RPC has no indexed account-history method.` }, metrics: { transactions: transactions.length, successfulTransactions: successful.length, lifetimeOutgoing, incoming: transactions.filter((tx) => tx.direction === "in").length, outgoing: transactions.filter((tx) => tx.direction === "out").length, activeDays: activeDays.size, uniqueContracts: contracts.size, firstActivity, latestActivity }, score: { total, grade, farmingPenalty, breakdown: labels.map((item, index) => ({ key: item[0], label: item[1], score: Math.round(parts[index]), max: item[2], explanation: index === 0 ? "Verified lifetime outgoing transaction count, supplemented by successful transactions in the detailed window." : item[3] })) }, timeline: [...timelineMap.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([date, count]) => ({ date, count })), interactions: [...contracts].map((contract) => ({ contract, count: transactions.filter((tx) => tx.to === contract).length })).sort((a, b) => b.count - a.count).slice(0, 6), transactions: transactions.sort((a, b) => b.blockNumber - a.blockNumber).slice(0, 12) };
@@ -113,6 +114,7 @@ export default function WalletGrader() {
   const [address, setAddress] = useState("");
   const [result, setResult] = useState<WalletResult | null>(null);
   const [loading, setLoading] = useState(false);
+  const [progress, setProgress] = useState("Checking indexed cache…");
   const [error, setError] = useState("");
 
   async function analyze(event: FormEvent<HTMLFormElement>) {
@@ -125,18 +127,24 @@ export default function WalletGrader() {
     }
     setLoading(true);
     setResult(null);
+    setProgress("Checking indexed cache…");
+    const updateTimer = window.setTimeout(() => setProgress("Updating Hadrian index…"), 1800);
+    const receiptTimer = window.setTimeout(() => setProgress("Verifying receipts and contracts…"), 9000);
     try {
-      setResult(await analyzeInBrowser(clean));
-    } catch (reason) {
+      const response = await fetch(`/api/hadrian/wallet?address=${encodeURIComponent(clean)}`, { cache: "no-store" });
+      const data = (await response.json()) as WalletResult & { error?: string };
+      if (!response.ok) throw new Error(data.error || "The wallet could not be analyzed.");
+      setResult(data);
+    } catch (serverReason) {
+      setProgress("Server index unavailable—reading Hadrian directly…");
       try {
-        const response = await fetch(`/api/hadrian/wallet?address=${encodeURIComponent(clean)}`, { cache: "no-store" });
-        const data = (await response.json()) as WalletResult & { error?: string };
-        if (!response.ok) throw new Error(data.error || "The wallet could not be analyzed.");
-        setResult(data);
-      } catch (serverReason) {
-        setError(reason instanceof Error ? reason.message : serverReason instanceof Error ? serverReason.message : "Hadrian could not be reached. Try again.");
+        setResult(await analyzeInBrowser(clean));
+      } catch (browserReason) {
+        setError(serverReason instanceof Error ? serverReason.message : browserReason instanceof Error ? browserReason.message : "Hadrian could not be reached. Try again.");
       }
     } finally {
+      window.clearTimeout(updateTimer);
+      window.clearTimeout(receiptTimer);
       setLoading(false);
     }
   }
@@ -154,7 +162,7 @@ export default function WalletGrader() {
         <div className="grid lg:grid-cols-[1.2fr_.8fr]">
           <div className="p-6 sm:p-9">
             <p className="eyebrow">Analyze any EVM wallet</p>
-            <form onSubmit={analyze} className="mt-4"><div className="flex flex-col gap-3 rounded-2xl border border-white/10 bg-black/30 p-2 sm:flex-row"><input value={address} onChange={(event) => setAddress(event.target.value)} aria-label="Hadrian wallet address" placeholder="Paste a 0x wallet address" spellCheck={false} autoComplete="off" className="min-w-0 flex-1 bg-transparent px-4 py-3 font-mono text-sm text-white outline-none placeholder:font-sans placeholder:text-gray-600" /><button className="primary-button" type="submit" disabled={loading}>{loading ? "Reading 3,000 blocks…" : "Grade wallet →"}</button></div>{error && <p role="alert" className="mt-4 rounded-xl border border-rose-400/20 bg-rose-400/10 p-4 text-sm text-rose-200">{error}</p>}</form>
+            <form onSubmit={analyze} className="mt-4"><div className="flex flex-col gap-3 rounded-2xl border border-white/10 bg-black/30 p-2 sm:flex-row"><input value={address} onChange={(event) => setAddress(event.target.value)} aria-label="Hadrian wallet address" placeholder="Paste a 0x wallet address" spellCheck={false} autoComplete="off" className="min-w-0 flex-1 bg-transparent px-4 py-3 font-mono text-sm text-white outline-none placeholder:font-sans placeholder:text-gray-600" /><button className="primary-button" type="submit" disabled={loading}>{loading ? progress : "Grade wallet →"}</button></div>{error && <p role="alert" className="mt-4 rounded-xl border border-rose-400/20 bg-rose-400/10 p-4 text-sm text-rose-200">{error}</p>}</form>
             <div className="mt-5 grid gap-3 sm:grid-cols-3"><div className="mini-proof"><span>01</span><p>Reads Hadrian directly</p></div><div className="mini-proof"><span>02</span><p>Scores visible signals</p></div><div className="mini-proof"><span>03</span><p>Shows exact coverage</p></div></div>
           </div>
           <div className="border-t border-white/10 bg-white/[0.025] p-6 sm:p-9 lg:border-l lg:border-t-0">
@@ -165,7 +173,7 @@ export default function WalletGrader() {
       </div>
 
       {result && <div className="mt-5 space-y-5" aria-live="polite">
-        <div className="coverage-note"><div className="min-w-0 flex-1"><p className="eyebrow text-amber-200">Verified rolling window · partial coverage</p><p className="mt-2 max-w-3xl text-sm leading-6 text-amber-50/70">{result.coverage.disclosure}</p></div><div className="shrink-0 text-left sm:text-right"><p className="whitespace-nowrap font-mono text-sm text-amber-100">#{result.coverage.fromBlock.toLocaleString()} → #{result.coverage.toBlock.toLocaleString()}</p><p className="mt-1 text-xs text-amber-100/50">{result.coverage.returnedBlocks.toLocaleString()} blocks returned</p></div></div>
+        <div className="coverage-note"><div className="min-w-0 flex-1"><p className="eyebrow text-amber-200">Persistent verified index · transparent coverage</p><p className="mt-2 max-w-3xl text-sm leading-6 text-amber-50/70">{result.coverage.disclosure}</p></div><div className="shrink-0 text-left sm:text-right"><p className="whitespace-nowrap font-mono text-sm text-amber-100">#{result.coverage.fromBlock.toLocaleString()} → #{result.coverage.toBlock.toLocaleString()}</p><p className="mt-1 text-xs text-amber-100/50">{result.cache?.status === "hit" ? "Cached result" : result.cache?.status === "refreshed" ? "Index refreshed" : `${result.coverage.returnedBlocks.toLocaleString()} blocks verified`}</p></div></div>
         <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4"><Metric label="Lifetime outgoing" value={result.metrics.lifetimeOutgoing} note={`${result.metrics.transactions} detailed in current window`} /><Metric label="Active days in window" value={result.metrics.activeDays} note={`First observed: ${date(result.metrics.firstActivity)}`} /><Metric label="Contracts in window" value={result.metrics.uniqueContracts} note="Verified bytecode at latest block" /><Metric label="Latest in window" value={result.metrics.latestActivity ? new Date(result.metrics.latestActivity * 1000).toLocaleDateString() : "Outside window"} note={date(result.metrics.latestActivity)} /></div>
         <div className="grid gap-5 xl:grid-cols-[1.05fr_.95fr]">
           <div className="panel p-6 sm:p-8"><div className="flex items-start justify-between gap-4"><div><p className="eyebrow">Score breakdown</p><h2 className="mt-2 text-2xl font-semibold tracking-tight">Every point, explained.</h2></div>{result.score.farmingPenalty > 0 && <span className="pill border-rose-400/20 text-rose-200">−{result.score.farmingPenalty} repetition</span>}</div><div className="mt-7 space-y-6">{result.score.breakdown.map((item) => <div key={item.key}><div className="flex items-center justify-between gap-4"><p className="text-sm font-medium text-gray-200">{item.label}</p><p className="font-mono text-xs text-gray-400">{item.score} / {item.max}</p></div><div className="mt-2 h-1.5 overflow-hidden rounded-full bg-white/[0.06]"><div className="h-full rounded-full bg-gradient-to-r from-violet-600 to-violet-300" style={{ width: `${(item.score / item.max) * 100}%` }} /></div><p className="mt-2 text-xs leading-5 text-gray-500">{item.explanation}</p></div>)}</div></div>
