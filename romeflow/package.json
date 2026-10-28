@@ -6,10 +6,13 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "test": "node --experimental-strip-types --test tests/*.test.mjs",
+    "test:live": "node --test tests/live-smoke.test.mjs"
   },
   "dependencies": {
     "@rome-protocol/registry": "github:rome-protocol/rome-registry#v0.2.0",
+    "@vercel/blob": "^2.8.2",
     "next": "16.4.2",
     "react": "19.3.0",
     "react-dom": "19.3.0"
